@@ -27,15 +27,17 @@ Add **Terminal Buddy (`/buddy`)**: an opt-in, state-aware ambient animation dock
   - In `altScreenMode: "always"`, renders cleanly as a right-hand gutter alongside the conversation viewport via Bubble Tea v2 horizontal layout composition.
   - In inline mode (`altScreenMode: "default"` or `"never"`), degrades safely so native terminal scrollback and mouse text selection are never corrupted—either gating the dock to alt-screen mode (with a brief notice when toggled in inline mode) or confining rendering strictly to the live Bubble Tea active view above the prompt border without writing into committed scrollback history.
 
+![Dark vs Light Terminal Viewport Mockup — Borderless Floating Right-Margin Buddy](https://raw.githubusercontent.com/1vk3y/term-pet/main/docs/assets/dark-vs-light-mockup.png)
+
 ```text
 +----------------------------------------------------+----------------------+
 | Conversation Viewport                              |  Terminal Buddy Dock |
 |                                                    | (right-margin blank) |
-|  > Refactor auth middleware and run tests          |        .----.        |
-|                                                    |       ( o..o )       |
-|  * Reading pkg/auth/middleware.go                  |      /|      |\      |
-|  * Spawning 2 subagents (tests, lint)...           |       d      b       |
-|                                                    |    [subagents: 2]    |
+|  > Refactor auth middleware and run tests          |   (borderless 22x16  |
+|                                                    |   TrueColor pixel    |
+|  * Reading pkg/auth/middleware.go                  |   sprite floating    |
+|  * Spawning 2 subagents (tests, lint)...           |   over blank margin) |
+|                                                    |      ⚡ sub · 2      |
 |  (Auto-hides when width < 115 cols or during       |                      |
 |   /diff, /artifact, /help, /swarm board)           |                      |
 +----------------------------------------------------+----------------------+
@@ -173,3 +175,7 @@ Users can add custom themes as declarative local JSON files under `~/.gemini/ant
 
 - **Consistency with existing `agy` design**: `agy` already supports opt-in TUI visual personality via **Seasonal Themes** and `runningLightSpeed`, and community demand for visual customization is also reflected in `#2061`. Architecturally, `agy` is built with Go and Charm Bubble Tea v2 (which already powers multi-pane views such as `/swarm board`) and exposes a structured session state model (`agent_state`, `subagents`, `tool_confirmation_pending`) shared by `statusLine` and `title`, making Terminal Buddy a natural, low-dependency fit.
 - **Reference prototype available**: A standalone Go (Bubble Tea-compatible) reference implementation is published at **https://github.com/1vk3y/term-pet** (Apache-2.0), demonstrating the `22x16` TrueColor Half-Block pixel renderer, Dark/Light perceptual color adaptation, borderless floating right-margin & responsive auto-hide layout engine, flagship themes (`monster`, `fire`), custom JSON theme loader, security sandbox, and unit tests (with the full 7-theme set ready to contribute if maintainers are interested).
+
+![Flagship Pixel Themes — Dark Terminal](https://raw.githubusercontent.com/1vk3y/term-pet/main/docs/assets/flagship-themes-dark.png)
+
+![Flagship Pixel Themes — Light Terminal](https://raw.githubusercontent.com/1vk3y/term-pet/main/docs/assets/flagship-themes-light.png)
