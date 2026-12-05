@@ -46,8 +46,16 @@ jobs:
       - name: Build binaries
         run: go build ./...
 
-      - name: Smoke-test non-interactive preview & custom theme loader
+      - name: Smoke-test term-pet & buddy-demo CLIs
         run: |
+          tmp_state=$(mktemp)
+          trap 'rm -f "$tmp_state"' EXIT
+          echo '{"hook_event_name":"PermissionRequest","tool_name":"Bash"}' | go run ./cmd/term-pet emit --from claude --state-file "$tmp_state"
+          echo '{"agent_state":"working","subagents":[{"status":"running"}]}' | go run ./cmd/term-pet emit --from agy --passthrough-title --state-file "$tmp_state" > /dev/null
+          go run ./cmd/term-pet init all > /dev/null
+          go run ./cmd/term-pet tmux --dry-run --buddy monster > /dev/null
+          go run ./cmd/term-pet list > /dev/null
+          go run ./cmd/term-pet preview all > /dev/null
+          go run ./cmd/term-pet preview all --color-scheme light > /dev/null
+          go run ./cmd/term-pet preview --custom-dir examples/buddies mug > /dev/null
           go run ./cmd/buddy-demo --preview all > /dev/null
-          go run ./cmd/buddy-demo --preview all --color-scheme light > /dev/null
-          go run ./cmd/buddy-demo --custom-dir examples/buddies --preview mug > /dev/null
