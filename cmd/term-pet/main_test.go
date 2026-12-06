@@ -35,23 +35,63 @@ func TestEmitAndInitAndListAndPreviewAndTmuxDryRun(t *testing.T) {
 		t.Fatalf("unexpected emitted event: %+v", ev)
 	}
 
-	// 2. Emit agy snapshot with --passthrough-title.
+	// 2. Emit agy snapshot with --passthrough-title (official nested model/workspace/vcs schema).
 	out.Reset()
 	errBuf.Reset()
 	code = run(
 		[]string{"emit", "--from", "agy", "--passthrough-title", "--state-file", stateFile},
-		strings.NewReader(`{"agent_state":"working","subagents":[{"status":"running"},{"status":"running"}],"conversation_title":"Build v0.2"}`),
+		strings.NewReader(`{"conversation_id":"conv-1","agent_state":"working","subagents":[{"status":"running"},{"status":"running"}],"model":{"id":"gemini-4","display_name":"Gemini 4"},"workspace":{"current_dir":"/workspace/term-pet"},"vcs":{"branch":"main","dirty":true},"context_window":{"used_percentage":42.6}}`),
 		&out, &errBuf,
 	)
 	if code != 0 {
 		t.Fatalf("emit agy failed: %s", errBuf.String())
 	}
-	if !strings.Contains(out.String(), "⚡ agy · Build v0.2") {
+	if !strings.Contains(out.String(), "⚡ agy · term-pet") {
 		t.Fatalf("expected passthrough title, got %q", out.String())
 	}
 	ev, _ = adapter.ReadEvent(stateFile)
-	if ev.State != buddy.StateSubagentsRunning || ev.SubagentCount != 2 {
+	if ev.State != buddy.StateSubagentsRunning || ev.SubagentCount != 2 || ev.Model != "Gemini 4" || ev.Branch != "main" || ev.ContextPct != 43 {
 		t.Fatalf("unexpected agy event: %+v", ev)
+	}
+
+	// 2b. Emit Gemini CLI hook with --json-ok (strict JSON stdout rule).
+	out.Reset()
+	errBuf.Reset()
+	code = run(
+		[]string{"emit", "--from", "gemini", "--json-ok", "--state-file", stateFile},
+		strings.NewReader(`{"hook_event_name":"BeforeTool","tool_name":"run_shell_command"}`),
+		&out, &errBuf,
+	)
+	if code != 0 || out.String() != "{}\n" {
+		t.Fatalf("emit gemini --json-ok = (code=%d, out=%q, err=%q), want (0, \"{}\\\\n\")", code, out.String(), errBuf.String())
+	}
+
+	// 2c. Emit Gemini CLI hook with --json-ok --quiet on invalid JSON still prints "{}\n" and exits 0.
+	out.Reset()
+	errBuf.Reset()
+	code = run(
+		[]string{"emit", "--from", "gemini", "--json-ok", "--quiet", "--state-file", stateFile},
+		strings.NewReader(`{bad-json`),
+		&out, &errBuf,
+	)
+	if code != 0 || out.String() != "{}\n" {
+		t.Fatalf("emit --json-ok --quiet invalid = (code=%d, out=%q), want (0, \"{}\\\\n\")", code, out.String())
+	}
+
+	// 2d. Emit OpenCode plugin event via positional JSON argument.
+	out.Reset()
+	errBuf.Reset()
+	code = run(
+		[]string{"emit", "--from", "opencode", "--state-file", stateFile, `{"type":"permission.asked","properties":{"sessionID":"oc-1","tool":"bash"}}`},
+		nil,
+		&out, &errBuf,
+	)
+	if code != 0 {
+		t.Fatalf("emit opencode failed (code=%d): %s", code, errBuf.String())
+	}
+	ev, _ = adapter.ReadEvent(stateFile)
+	if ev.Source != adapter.SourceOpenCode || ev.State != buddy.StateWaitingApproval || ev.Label != "bash" {
+		t.Fatalf("unexpected opencode event: %+v", ev)
 	}
 
 	// 3. Emit explicit manual override without stdin JSON.
@@ -94,13 +134,13 @@ func TestEmitAndInitAndListAndPreviewAndTmuxDryRun(t *testing.T) {
 		t.Fatalf("expected non-zero exit without --quiet on malformed JSON")
 	}
 
-	// 6. init prints copy-paste setup snippets for all 4 supported CLIs.
+	// 6. init prints copy-paste setup snippets for all 5 supported CLIs.
 	out.Reset()
 	errBuf.Reset()
 	if code := run([]string{"init", "all", "--state-file", stateFile}, nil, &out, &errBuf); code != 0 {
 		t.Fatalf("init all failed: %s", errBuf.String())
 	}
-	for _, needle := range []string{"--from agy", "--from claude", "--from gemini", `"codex"`} {
+	for _, needle := range []string{"--from agy", "--from claude", "StopFailure", "--from gemini", "--json-ok", "--from codex", "--from opencode"} {
 		if !strings.Contains(out.String(), needle) {
 			t.Fatalf("init all output missing %q", needle)
 		}

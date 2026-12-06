@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, "feat/**"]
+    branches: [main, "feat/**", "fix/**"]
   pull_request:
     branches: [main]
 
@@ -51,7 +51,13 @@ jobs:
           tmp_state=$(mktemp)
           trap 'rm -f "$tmp_state"' EXIT
           echo '{"hook_event_name":"PermissionRequest","tool_name":"Bash"}' | go run ./cmd/term-pet emit --from claude --state-file "$tmp_state"
-          echo '{"agent_state":"working","subagents":[{"status":"running"}]}' | go run ./cmd/term-pet emit --from agy --passthrough-title --state-file "$tmp_state" > /dev/null
+          echo '{"hook_event_name":"StopFailure","session_id":"s1","error":{"message":"rate limit"}}' | go run ./cmd/term-pet emit --from claude --state-file "$tmp_state"
+          agy_title=$(echo '{"conversation_id":"c1","agent_state":"working","subagents":[{"status":"running"}],"model":{"id":"gemini-4","display_name":"Gemini 4"},"workspace":{"current_dir":"/workspace/term-pet"},"vcs":{"branch":"main","dirty":true},"context_window":{"used_percentage":42.6}}' | go run ./cmd/term-pet emit --from agy --passthrough-title --state-file "$tmp_state")
+          test "$agy_title" = "⚡ agy · term-pet"
+          gem_out=$(echo '{"hook_event_name":"BeforeTool","tool_name":"run_shell_command"}' | go run ./cmd/term-pet emit --from gemini --json-ok --state-file "$tmp_state")
+          test "$gem_out" = "{}"
+          echo '{"hook_event_name":"PermissionRequest","thread_id":"thr-1","turn_id":"turn-1","tool_name":"shell"}' | go run ./cmd/term-pet emit --from codex --state-file "$tmp_state"
+          go run ./cmd/term-pet emit --from opencode --state-file "$tmp_state" '{"type":"permission.asked","properties":{"sessionID":"oc-1","permission":"bash"}}'
           go run ./cmd/term-pet init all > /dev/null
           go run ./cmd/term-pet tmux --dry-run --buddy monster > /dev/null
           go run ./cmd/term-pet list > /dev/null

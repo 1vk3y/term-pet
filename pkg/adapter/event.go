@@ -26,12 +26,13 @@ const MaxLabelWidth = 24
 type Source string
 
 const (
-	SourceAuto    Source = "auto"
-	SourceAgy     Source = "agy"
-	SourceClaude  Source = "claude"
-	SourceGemini  Source = "gemini"
-	SourceCodex   Source = "codex"
-	SourceGeneric Source = "generic"
+	SourceAuto     Source = "auto"
+	SourceAgy      Source = "agy"
+	SourceClaude   Source = "claude"
+	SourceGemini   Source = "gemini"
+	SourceCodex    Source = "codex"
+	SourceOpenCode Source = "opencode"
+	SourceGeneric  Source = "generic"
 )
 
 // AllSources returns all concrete adapter sources in canonical display order.
@@ -41,6 +42,7 @@ func AllSources() []Source {
 		SourceClaude,
 		SourceGemini,
 		SourceCodex,
+		SourceOpenCode,
 	}
 }
 
@@ -57,10 +59,12 @@ func ParseSource(raw string) (Source, error) {
 		return SourceGemini, nil
 	case "codex", "codex-cli", "openai-codex":
 		return SourceCodex, nil
+	case "opencode", "open-code":
+		return SourceOpenCode, nil
 	case "generic", "manual", "custom":
 		return SourceGeneric, nil
 	default:
-		return "", fmt.Errorf("unknown source %q (expected auto, agy, claude, gemini, codex, or generic)", raw)
+		return "", fmt.Errorf("unknown source %q (expected auto, agy, claude, gemini, codex, opencode, or generic)", raw)
 	}
 }
 
@@ -75,6 +79,8 @@ func (s Source) DisplayName() string {
 		return "Gemini CLI"
 	case SourceCodex:
 		return "OpenAI Codex CLI"
+	case SourceOpenCode:
+		return "OpenCode"
 	case SourceGeneric:
 		return "Generic"
 	default:

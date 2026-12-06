@@ -123,6 +123,26 @@ func TestParseSessionSnapshot(t *testing.T) {
 		t.Fatalf("unexpected parsed fields: %+v", snap)
 	}
 
+	// Official nested agy snapshot (model/vcs/context_window objects + conversation_id).
+	nestedPayload := []byte(`{
+		"conversation_id": "conv-42",
+		"agent_state": "thinking",
+		"model": {"id": "gemini-4", "display_name": "Gemini 4"},
+		"vcs": {"branch": "main", "dirty": true},
+		"context_window": {"used_percentage": 42.6},
+		"workspace": {"current_dir": "/workspace/term-pet"}
+	}`)
+	nested, err := ParseSessionSnapshot(nestedPayload)
+	if err != nil {
+		t.Fatalf("ParseSessionSnapshot nested payload failed: %v", err)
+	}
+	if nested.Model != "Gemini 4" || nested.Branch != "main" || nested.ContextPercent != 43 || nested.SessionID != "conv-42" {
+		t.Fatalf("unexpected nested parsed fields: %+v", nested)
+	}
+	if got := ResolveState(nested); got != StateWorking {
+		t.Fatalf("ResolveState(nested) = %q, want %q", got, StateWorking)
+	}
+
 	// Minimal JSON with missing optional fields defaults cleanly.
 	minimal, err := ParseSessionSnapshot([]byte(`{}`))
 	if err != nil {

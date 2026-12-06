@@ -2,7 +2,7 @@
 
 # Terminal Buddy (`term-pet`)
 
-**A lightweight, cross-CLI TrueColor pixel companion for your AI coding terminal — works today with Antigravity CLI (`agy`), Claude Code, Gemini CLI, and OpenAI Codex CLI.**
+**A lightweight, cross-CLI TrueColor pixel companion for your AI coding terminal — works today with Antigravity CLI (`agy`), Claude Code, Gemini CLI, OpenAI Codex CLI, and OpenCode.**
 
 [![CI](https://github.com/1vk3y/term-pet/actions/workflows/ci.yml/badge.svg)](https://github.com/1vk3y/term-pet/actions/workflows/ci.yml)
 [![Go Version](https://img.shields.io/badge/Go-1.18%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/)
@@ -23,7 +23,7 @@ During long-running AI agent sessions—extended thinking, parallel subagent run
 
 `term-pet` floats a **borderless, transparent-background 24-bit TrueColor pixel sprite** cleanly in a narrow companion split pane (tmux, Zellij, Ghostty, iTerm2, WezTerm, Kitty, or VS Code)—**never touching or obscuring your CLI's `statusLine` or prompt box**.
 
-- **Usable today** across **4 major AI CLIs** via a tiny, crash-safe hook bus (`term-pet emit` → atomic `state.json` → `term-pet watch`).
+- **Usable today** across **5 major AI CLIs** via a tiny, crash-safe hook bus (`term-pet emit` → atomic `state.json` → `term-pet watch`).
 - **Auto-adapts to Dark & Light terminals** (`--color-scheme auto` via background detection + chroma-aware perceptual HSL adaptation).
 - **Zero-risk security sandbox** for local custom JSON pixel themes (no raw ANSI escape sequences allowed).
 - Also serves as the Apache-2.0 reference implementation for [`google-antigravity/antigravity-cli#2101`](https://github.com/google-antigravity/antigravity-cli/issues/2101).
@@ -68,18 +68,20 @@ term-pet watch --buddy fire --demo
 Print a ready-to-paste hook config snippet with `term-pet init`:
 
 ```bash
-term-pet init agy      # Antigravity CLI (via `title` — zero statusLine impact!)
-term-pet init claude   # Claude Code (~/.claude/settings.json hooks)
-term-pet init gemini   # Gemini CLI (~/.gemini/settings.json hooks)
-term-pet init codex    # OpenAI Codex CLI (~/.codex/config.toml notify)
+term-pet init agy       # Antigravity CLI (via `title` — zero statusLine impact!)
+term-pet init claude    # Claude Code (~/.claude/settings.json hooks)
+term-pet init gemini    # Gemini CLI (~/.gemini/settings.json hooks with --json-ok)
+term-pet init codex     # OpenAI Codex CLI (~/.codex/hooks.json + legacy notify fallback)
+term-pet init opencode  # OpenCode (~/.config/opencode/plugins/term-pet.ts)
 ```
 
 | AI CLI | Integration Point | Normalized Signals |
 |---|---|---|
-| **Antigravity CLI (`agy`)** | `settings.json` `title` command (`--passthrough-title`) or `hooks.json` | `agent_state`, `tool_confirmation_pending`, live `subagents[]` count, `Stop` `terminationReason` |
-| **Claude Code** | `~/.claude/settings.json` hooks | `UserPromptSubmit`, `PreToolUse` (`Task`/`Agent` → subagents), `PostToolUseFailure`, `PermissionRequest`, `Notification`, `SubagentStart`/`SubagentStop` counter merging, `Stop` |
-| **Gemini CLI** | `~/.gemini/settings.json` hooks | `BeforeAgent`/`BeforeModel`/`BeforeTool`, `AfterTool` error status, `Notification` permissions, `AfterAgent` |
-| **OpenAI Codex CLI** | `~/.codex/config.toml` `notify` | `agent-turn-start`, `approval-requested`, `agent-turn-complete`, `turn_failed` |
+| **Antigravity CLI (`agy`)** | `settings.json` `title` command (`--passthrough-title`) or `hooks.json` | Nested `model`/`workspace`/`vcs`/`context_window`, `conversation_id`, `agent_state`, `tool_confirmation_pending`, live `subagents[]`, `Stop` `terminationReason` |
+| **Claude Code** | `~/.claude/settings.json` hooks (`"matcher": ""`) | `UserPromptSubmit`, `PreToolUse` (`Task`/`Agent` → subagents), `PostToolUseFailure`, `StopFailure`, `PermissionRequest`, `Notification`, `SubagentStart` (`agent_type`) / `SubagentStop` counter merging, `Stop` |
+| **Gemini CLI** | `~/.gemini/settings.json` hooks (`--json-ok` prints `{}`) | `BeforeAgent`/`BeforeModel`/`BeforeTool`, `AfterTool` status & object errors, `Notification` permissions, `AfterAgent` |
+| **OpenAI Codex CLI** | `~/.codex/hooks.json` (recommended) or legacy `config.toml` `notify` | `hook_event_name` + `thread_id`/`turn_id` (`PermissionRequest`, `PreToolUse`/`PostToolUse`, `PostToolUseFailure`, `Stop`) & legacy `notify` (`agent-turn-*`, `approval-requested`, `turn_failed`) |
+| **OpenCode** | `@opencode-ai/plugin` event bus (`term-pet.ts`) | `session.status` (`busy`/`idle`/`retry`/`error`), `session.idle`, `session.error`, `permission.asked`/`updated`/`replied`, `tool.execute.before`/`after` |
 | **Any Script / CI Job** | `term-pet emit --state <...>` | `idle`, `working`, `subagents`, `approval`, `error` + optional `--label` |
 
 ### 3. Test Live State Transitions Manually
@@ -108,7 +110,7 @@ term-pet emit --state idle
 
 ---
 
-## Bundled Flagship Themes (`v0.2.0`)
+## Bundled Flagship Themes (`v0.2.1`)
 
 Each bundled theme is handcrafted on a **`22×16` TrueColor Half-Block (`▀ ▄ █`) pixel canvas** (`22 cols × 8 rows`) with 4 animated frames across all 5 states:
 
@@ -140,14 +142,14 @@ term-pet preview --custom-dir examples/buddies mug
 ## Architecture & Engineering Highlights
 
 ```text
-  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐
-  │     agy      │  │ Claude Code  │  │  Gemini CLI  │  │  Codex CLI   │
-  └──────┬───────┘  └──────┬───────┘  └──────┬───────┘  └──────┬───────┘
-         └─────────────────┴────────┬────────┴─────────────────┘
-                                    │ JSON hook / title payload
+  ┌───────┐  ┌─────────────┐  ┌────────────┐  ┌───────────┐  ┌──────────┐
+  │  agy  │  │ Claude Code │  │ Gemini CLI │  │ Codex CLI │  │ OpenCode │
+  └───┬───┘  └──────┬──────┘  └─────┬──────┘  └─────┬─────┘  └────┬─────┘
+      └─────────────┴───────────────┼───────────────┴─────────────┘
+                                    │ JSON hook / title / plugin payload
                                     ▼
                    term-pet emit --from <cli|auto>
-                       (pkg/adapter: normalize +
+                       (pkg/adapter: defensive decode +
                         sanitize + atomic rename)
                                     │
                                     ▼
@@ -165,7 +167,7 @@ term-pet/
 │   ├── term-pet/                     # Installable unified CLI (watch, emit, init, tmux, preview, list)
 │   └── buddy-demo/                   # Full-viewport mock conversation TUI proving right-margin auto-hide
 ├── pkg/
-│   ├── adapter/                      # Multi-CLI state normalizers (agy, claude, gemini, codex, auto), atomic store, init snippets
+│   ├── adapter/                      # Multi-CLI state normalizers (agy, claude, gemini, codex, opencode, auto), atomic store, init snippets
 │   └── buddy/                        # Zero-TUI-dependency core engine: state priority, half-block pixel compiler, Dark/Light adaptation, security sandbox, custom JSON loader, layout composer
 ├── examples/buddies/mug.json         # Sample custom TrueColor pixel JSON theme (Steaming Mug)
 ├── docs/assets/                      # Lossless animated hero-demo.gif & Dark/Light showcase PNGs
@@ -193,10 +195,11 @@ Start from [`examples/buddies/mug.json`](./examples/buddies/mug.json). Invalid f
 
 ## Roadmap & Community Theme Unlocks
 
-`v0.2.0` ships the full cross-CLI engine with **2 flagship pixel themes (`monster`, `fire`)** plus unlimited local custom JSON themes. Five additional handcrafted `22×16` Dark/Light adaptive themes (`arm`, `plant`, `mouse`, `crew`, `drive`) are already designed and scheduled to unlock incrementally in upcoming releases:
+`v0.2.1` ships the full cross-CLI engine with **2 flagship pixel themes (`monster`, `fire`)** plus unlimited local custom JSON themes. Five additional handcrafted `22×16` Dark/Light adaptive themes (`arm`, `plant`, `mouse`, `crew`, `drive`) are already designed and scheduled to unlock incrementally in upcoming releases:
 
 - [x] **`v0.1.0`** — Core Go engine, TrueColor Half-Block compiler, Dark/Light adaptation, security sandbox, `monster` & `fire`
 - [x] **`v0.2.0`** — Cross-CLI adapters (`agy`, Claude Code, Gemini CLI, Codex CLI), `term-pet watch` / `emit` / `init` / `tmux`, staleness auto-idle, auto background detection, animated showcase GIF
+- [x] **`v0.2.1`** — Real-world schema fixes (nested `agy` objects, Claude `agent_type`/`StopFailure`, Gemini `--json-ok`, modern Codex `hooks.json` + legacy `notify`), OpenCode plugin adapter, defensive `json.RawMessage` decoding
 - [ ] **`v0.3.0`** — Community theme pack expansion (`arm` Robotic Arm, `plant` Zen Potted Plant, `mouse` Retro Bio-Mouse, `crew` 4-Person Dance Crew, `drive` Endless Road Cruiser)
 - [ ] **Future** — Optional single-pane PTY wrapper (`term-pet wrap -- <cli>`), Homebrew formula, and `/buddy create` sandboxed theme generator
 

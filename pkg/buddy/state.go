@@ -136,17 +136,88 @@ func ResolveState(snapshot SessionSnapshot) BuddyState {
 	}
 }
 
-// ParseSessionSnapshot decodes a JSON payload from agy into a SessionSnapshot.
+// ParseSessionSnapshot decodes a JSON payload from agy into a SessionSnapshot,
+// accepting both agy's official nested schema (model.display_name, vcs.branch,
+// context_window.used_percentage, conversation_id) and legacy flat strings.
 func ParseSessionSnapshot(data []byte) (SessionSnapshot, error) {
-	var snap SessionSnapshot
 	trimmed := strings.TrimSpace(string(data))
 	if trimmed == "" {
-		return snap, fmt.Errorf("empty session snapshot payload")
+		return SessionSnapshot{}, fmt.Errorf("empty session snapshot payload")
 	}
-	if err := json.Unmarshal([]byte(trimmed), &snap); err != nil {
+	var raw struct {
+		AgentState              string          `json:"agent_state"`
+		ToolConfirmationPending bool            `json:"tool_confirmation_pending"`
+		Subagents               []SubagentInfo  `json:"subagents,omitempty"`
+		TaskCount               int             `json:"task_count,omitempty"`
+		TerminalWidth           int             `json:"terminal_width,omitempty"`
+		TerminalHeight          int             `json:"terminal_height,omitempty"`
+		Model                   json.RawMessage `json:"model,omitempty"`
+		ContextPercent          int             `json:"context_percent,omitempty"`
+		ContextWindow           *struct {
+			UsedPercentage float64 `json:"used_percentage"`
+		} `json:"context_window,omitempty"`
+		Branch string `json:"branch,omitempty"`
+		VCS    *struct {
+			Branch string `json:"branch"`
+		} `json:"vcs,omitempty"`
+		SessionID      string `json:"session_id,omitempty"`
+		ConversationID string `json:"conversation_id,omitempty"`
+	}
+	if err := json.Unmarshal([]byte(trimmed), &raw); err != nil {
 		return SessionSnapshot{}, fmt.Errorf("parse session snapshot: %w", err)
 	}
-	return snap, nil
+
+	modelStr := extractModelName(raw.Model)
+	ctxPct := raw.ContextPercent
+	if ctxPct == 0 && raw.ContextWindow != nil && raw.ContextWindow.UsedPercentage > 0 {
+		ctxPct = int(raw.ContextWindow.UsedPercentage + 0.5)
+	}
+	branch := raw.Branch
+	if branch == "" && raw.VCS != nil {
+		branch = raw.VCS.Branch
+	}
+	sessionID := raw.SessionID
+	if sessionID == "" {
+		sessionID = raw.ConversationID
+	}
+
+	return SessionSnapshot{
+		AgentState:              raw.AgentState,
+		ToolConfirmationPending: raw.ToolConfirmationPending,
+		Subagents:               raw.Subagents,
+		TaskCount:               raw.TaskCount,
+		TerminalWidth:           raw.TerminalWidth,
+		TerminalHeight:          raw.TerminalHeight,
+		Model:                   modelStr,
+		ContextPercent:          ctxPct,
+		Branch:                  branch,
+		SessionID:               sessionID,
+	}, nil
+}
+
+func extractModelName(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s
+	}
+	var obj struct {
+		DisplayName string `json:"display_name"`
+		Name        string `json:"name"`
+		ID          string `json:"id"`
+	}
+	if json.Unmarshal(raw, &obj) == nil {
+		if obj.DisplayName != "" {
+			return obj.DisplayName
+		}
+		if obj.Name != "" {
+			return obj.Name
+		}
+		return obj.ID
+	}
+	return ""
 }
 
 // SpeedMode controls animation playback cadence and aligns with agy's

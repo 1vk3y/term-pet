@@ -18,8 +18,8 @@ import (
 	"github.com/1vk3y/term-pet/pkg/buddy"
 )
 
-// Version is overridden at build time via -ldflags "-X main.Version=v0.2.0".
-var Version = "v0.2.0"
+// Version is overridden at build time via -ldflags "-X main.Version=v0.2.1".
+var Version = "v0.2.1"
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
@@ -68,8 +68,8 @@ Usage:
 
 Commands:
   watch     Run a borderless floating companion pane driven by live AI CLI events
-  emit      Normalize a hook / state JSON payload from agy, Claude, Gemini, or Codex
-  init      Print copy-paste setup snippets for agy, claude, gemini, or codex
+  emit      Normalize a hook / state JSON payload from agy, Claude, Gemini, Codex, or OpenCode
+  init      Print copy-paste setup snippets for agy, claude, gemini, codex, or opencode
   tmux      Open a narrow right-hand tmux companion split without stealing focus
   preview   Print TrueColor half-block theme previews to stdout (non-interactive)
   list      List bundled and locally discovered custom JSON themes
@@ -187,14 +187,16 @@ func runEmitCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		subagentsFlag    int
 		stateFile        string
 		passthroughTitle bool
+		jsonOK           bool
 		quiet            bool
 	)
-	fs.StringVar(&fromFlag, "from", string(adapter.SourceAuto), "Source CLI schema: auto, agy, claude, gemini, codex, or generic")
+	fs.StringVar(&fromFlag, "from", string(adapter.SourceAuto), "Source CLI schema: auto, agy, claude, gemini, codex, opencode, or generic")
 	fs.StringVar(&stateFlag, "state", "", "Explicit state override: idle, working, subagents, approval, or error")
 	fs.StringVar(&labelFlag, "label", "", "Optional short activity label (sanitized)")
 	fs.IntVar(&subagentsFlag, "subagents", -1, "Optional running subagent count override")
 	fs.StringVar(&stateFile, "state-file", adapter.DefaultStatePath(), "Shared state JSON path read by `term-pet watch`")
 	fs.BoolVar(&passthroughTitle, "passthrough-title", false, "Print a clean single-line window title to stdout (for agy `title` integration)")
+	fs.BoolVar(&jsonOK, "json-ok", false, "Print \"{}\" to stdout on exit 0 (for strict JSON hook hosts such as Gemini CLI)")
 	fs.BoolVar(&quiet, "quiet", false, "Suppress non-fatal parse errors and exit 0 so upstream CLI hooks never fail")
 
 	if err := fs.Parse(args); err != nil {
@@ -207,6 +209,8 @@ func runEmitCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fail := func(err error) int {
 		if passthroughTitle {
 			fmt.Fprintln(stdout, "agy")
+		} else if jsonOK && quiet {
+			fmt.Fprintln(stdout, "{}")
 		}
 		if quiet {
 			return 0
@@ -279,6 +283,8 @@ func runEmitCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	if passthroughTitle {
 		fmt.Fprintln(stdout, adapter.FormatAgyTitle(raw))
+	} else if jsonOK {
+		fmt.Fprintln(stdout, "{}")
 	}
 	return 0
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -12,8 +13,8 @@ import (
 )
 
 // Normalize parses a raw JSON payload emitted by an AI CLI hook, notify command,
-// or session-state pipe and converts it into a sanitized canonical Event.
-// When source is SourceAuto (or empty), the payload schema is auto-detected.
+// plugin event, or session-state pipe and converts it into a sanitized canonical
+// Event. When source is SourceAuto (or empty), the schema is auto-detected.
 func Normalize(source Source, raw []byte, now time.Time) (Event, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
@@ -40,6 +41,8 @@ func Normalize(source Source, raw []byte, now time.Time) (Event, error) {
 		ev, err = parseGemini(trimmed, now)
 	case SourceCodex:
 		ev, err = parseCodex(trimmed, now)
+	case SourceOpenCode:
+		ev, err = parseOpenCode(trimmed, now)
 	case SourceGeneric:
 		ev, err = parseGeneric(trimmed, now)
 	default:
@@ -71,16 +74,27 @@ func DetectSource(raw []byte) Source {
 	if _, ok := probe["fullyIdle"]; ok {
 		return SourceAgy
 	}
+	// Codex CLI: legacy notify uses hyphenated keys (thread-id / turn-id),
+	// modern hooks.json uses snake_case keys (thread_id / turn_id).
 	if _, ok := probe["thread-id"]; ok {
 		return SourceCodex
 	}
 	if _, ok := probe["turn-id"]; ok {
 		return SourceCodex
 	}
+	if _, ok := probe["thread_id"]; ok {
+		return SourceCodex
+	}
+	if _, ok := probe["turn_id"]; ok {
+		return SourceCodex
+	}
 	if rawType, ok := probe["type"]; ok {
 		var typ string
 		if json.Unmarshal(rawType, &typ) == nil {
 			lt := strings.ToLower(strings.TrimSpace(typ))
+			if strings.HasPrefix(lt, "session.") || strings.HasPrefix(lt, "permission.") || strings.HasPrefix(lt, "tool.execute.") {
+				return SourceOpenCode
+			}
 			if strings.HasPrefix(lt, "agent-turn-") || lt == "approval-requested" || lt == "exec-approval-request" || lt == "turn_failed" {
 				return SourceCodex
 			}
@@ -108,25 +122,38 @@ func DetectSource(raw []byte) Source {
 			}
 		}
 	}
+	if _, ok := probe["conversation_id"]; ok {
+		return SourceAgy
+	}
+	if _, ok := probe["conversation_title"]; ok {
+		return SourceAgy
+	}
 	return SourceGeneric
 }
 
-// agyPayload supports both agy's real-time title/statusLine JSON snapshot and
-// agy hooks.json lifecycle payloads.
+// agyPayload supports both agy's official real-time title/statusLine JSON
+// snapshot (where model, workspace, vcs, and context_window are nested objects)
+// as well as legacy flat fields and agy hooks.json lifecycle payloads.
 type agyPayload struct {
 	AgentState              string               `json:"agent_state"`
 	ToolConfirmationPending bool                 `json:"tool_confirmation_pending"`
 	Subagents               []buddy.SubagentInfo `json:"subagents"`
 	TaskCount               int                  `json:"task_count"`
-	Model                   string               `json:"model"`
+	Model                   json.RawMessage      `json:"model"`
 	ContextPercent          int                  `json:"context_percent"`
 	ContextWindow           *struct {
 		UsedPercentage float64 `json:"used_percentage"`
 	} `json:"context_window"`
-	Branch            string `json:"branch"`
-	SessionID         string `json:"session_id"`
-	ConversationTitle string `json:"conversation_title"`
-	Workspace         string `json:"workspace"`
+	Branch string `json:"branch"`
+	VCS    *struct {
+		Branch string `json:"branch"`
+		Dirty  bool   `json:"dirty"`
+	} `json:"vcs"`
+	SessionID         string          `json:"session_id"`
+	ConversationID    string          `json:"conversation_id"`
+	ConversationTitle string          `json:"conversation_title"`
+	Workspace         json.RawMessage `json:"workspace"`
+	CWD               string          `json:"cwd"`
 
 	// hooks.json fields
 	HookEventName     string `json:"hook_event_name"`
@@ -145,14 +172,23 @@ func parseAgy(raw []byte, now time.Time) (Event, error) {
 	if ctxPct == 0 && p.ContextWindow != nil && p.ContextWindow.UsedPercentage > 0 {
 		ctxPct = int(math.Round(p.ContextWindow.UsedPercentage))
 	}
+	branch := strings.TrimSpace(p.Branch)
+	if branch == "" && p.VCS != nil {
+		branch = strings.TrimSpace(p.VCS.Branch)
+	}
+	sessionID := strings.TrimSpace(p.SessionID)
+	if sessionID == "" {
+		sessionID = strings.TrimSpace(p.ConversationID)
+	}
+	modelName := extractFlexibleField(p.Model, "display_name", "name", "id")
 
 	ev := Event{
 		Version:    SchemaVersion,
 		Source:     SourceAgy,
-		Model:      p.Model,
-		Branch:     p.Branch,
+		Model:      modelName,
+		Branch:     branch,
 		ContextPct: ctxPct,
-		SessionID:  p.SessionID,
+		SessionID:  sessionID,
 		UpdatedAt:  now.UTC(),
 	}
 
@@ -163,16 +199,16 @@ func parseAgy(raw []byte, now time.Time) (Event, error) {
 			ToolConfirmationPending: p.ToolConfirmationPending,
 			Subagents:               p.Subagents,
 			TaskCount:               p.TaskCount,
-			Model:                   p.Model,
+			Model:                   modelName,
 			ContextPercent:          ctxPct,
-			Branch:                  p.Branch,
-			SessionID:               p.SessionID,
+			Branch:                  branch,
+			SessionID:               sessionID,
 		}
 		ev.State = buddy.ResolveState(snap)
 		ev.SubagentCount = buddy.RunningSubagentCount(snap)
 		ev.RawEvent = p.AgentState
 		if p.ToolName != "" {
-			ev.Label = p.ToolName
+			ev.Label = shortToolLabel(p.ToolName)
 		} else if p.AgentState != "" && ev.State == buddy.StateWorking {
 			ev.Label = strings.ToLower(strings.TrimSpace(p.AgentState))
 		}
@@ -182,10 +218,7 @@ func parseAgy(raw []byte, now time.Time) (Event, error) {
 	// Hook event mode (hooks.json)
 	ev.RawEvent = p.HookEventName
 	switch strings.TrimSpace(p.HookEventName) {
-	case "PreToolUse":
-		ev.State = buddy.StateWorking
-		ev.Label = shortToolLabel(p.ToolName)
-	case "PostToolUse", "PreInvocation":
+	case "PreToolUse", "PostToolUse", "PreInvocation":
 		ev.State = buddy.StateWorking
 		ev.Label = shortToolLabel(p.ToolName)
 	case "PostInvocation":
@@ -239,7 +272,16 @@ func FormatAgyTitle(raw []byte) string {
 	}
 	title := cleanField(p.ConversationTitle, 40)
 	if title == "" {
-		title = cleanField(p.Workspace, 32)
+		dir := extractFlexibleField(p.Workspace, "current_dir", "project_dir", "name")
+		if dir == "" {
+			dir = strings.TrimSpace(p.CWD)
+		}
+		if dir != "" {
+			base := filepath.Base(dir)
+			if base != "." && base != "/" && base != "" {
+				title = cleanField(base, 32)
+			}
+		}
 	}
 	if title == "" {
 		return icon + " agy"
@@ -248,13 +290,14 @@ func FormatAgyTitle(raw []byte) string {
 }
 
 type claudePayload struct {
-	HookEventName    string `json:"hook_event_name"`
-	SessionID        string `json:"session_id"`
-	ToolName         string `json:"tool_name"`
-	NotificationType string `json:"notification_type"`
-	Message          string `json:"message"`
-	SubagentType     string `json:"subagent_type"`
-	Error            string `json:"error"`
+	HookEventName    string          `json:"hook_event_name"`
+	SessionID        string          `json:"session_id"`
+	ToolName         string          `json:"tool_name"`
+	NotificationType string          `json:"notification_type"`
+	Message          string          `json:"message"`
+	AgentType        string          `json:"agent_type"`    // official Claude Code SubagentStart field
+	SubagentType     string          `json:"subagent_type"` // alias / older hook payloads
+	Error            json.RawMessage `json:"error"`
 }
 
 func parseClaude(raw []byte, now time.Time) (Event, error) {
@@ -286,14 +329,21 @@ func parseClaude(raw []byte, now time.Time) (Event, error) {
 		default:
 			ev.State = buddy.StateWorking
 		}
-	case "PostToolUseFailure":
+	case "PostToolUseFailure", "StopFailure":
 		ev.State = buddy.StateError
 		ev.Label = shortToolLabel(p.ToolName)
+		if ev.Label == "" {
+			ev.Label = "error"
+		}
 	case "SubagentStart":
 		ev.State = buddy.StateSubagentsRunning
 		ev.SubagentCount = 1
 		ev.subagentDelta = 1
-		ev.Label = shortToolLabel(p.SubagentType)
+		agentLabel := p.AgentType
+		if agentLabel == "" {
+			agentLabel = p.SubagentType
+		}
+		ev.Label = shortToolLabel(agentLabel)
 	case "SubagentStop":
 		ev.State = buddy.StateWorking
 		ev.subagentDelta = -1
@@ -308,7 +358,7 @@ func parseClaude(raw []byte, now time.Time) (Event, error) {
 			ev.Label = shortToolLabel(p.ToolName)
 		}
 	case "PostToolUse":
-		if strings.TrimSpace(p.Error) != "" {
+		if hasNonEmptyJSON(p.Error) {
 			ev.State = buddy.StateError
 		} else {
 			ev.State = buddy.StateWorking
@@ -326,12 +376,13 @@ func parseClaude(raw []byte, now time.Time) (Event, error) {
 }
 
 type geminiPayload struct {
-	HookEventName    string `json:"hook_event_name"`
-	SessionID        string `json:"session_id"`
-	ToolName         string `json:"tool_name"`
-	NotificationType string `json:"notification_type"`
-	Status           string `json:"status"`
-	Error            string `json:"error"`
+	HookEventName    string          `json:"hook_event_name"`
+	SessionID        string          `json:"session_id"`
+	ToolName         string          `json:"tool_name"`
+	NotificationType string          `json:"notification_type"`
+	Message          string          `json:"message"`
+	Status           string          `json:"status"`
+	Error            json.RawMessage `json:"error"`
 }
 
 func parseGemini(raw []byte, now time.Time) (Event, error) {
@@ -350,7 +401,9 @@ func parseGemini(raw []byte, now time.Time) (Event, error) {
 	switch strings.TrimSpace(p.HookEventName) {
 	case "Notification":
 		nt := strings.ToLower(strings.TrimSpace(p.NotificationType))
-		if strings.Contains(nt, "permission") || strings.Contains(nt, "confirm") || strings.Contains(nt, "approval") {
+		msg := strings.ToLower(p.Message)
+		if strings.Contains(nt, "permission") || strings.Contains(nt, "confirm") || strings.Contains(nt, "approval") ||
+			strings.Contains(msg, "permission") || strings.Contains(msg, "approval") {
 			ev.State = buddy.StateWaitingApproval
 			ev.Label = "approve?"
 		} else {
@@ -360,7 +413,7 @@ func parseGemini(raw []byte, now time.Time) (Event, error) {
 		ev.State = buddy.StateWorking
 		ev.Label = shortToolLabel(p.ToolName)
 	case "AfterTool", "AfterModel":
-		if strings.EqualFold(p.Status, "error") || strings.TrimSpace(p.Error) != "" {
+		if strings.EqualFold(p.Status, "error") || hasNonEmptyJSON(p.Error) {
 			ev.State = buddy.StateError
 		} else {
 			ev.State = buddy.StateWorking
@@ -370,7 +423,7 @@ func parseGemini(raw []byte, now time.Time) (Event, error) {
 		ev.State = buddy.StateWorking
 		ev.Label = "thinking"
 	case "AfterAgent", "SessionStart", "SessionEnd":
-		if strings.EqualFold(p.Status, "error") || strings.TrimSpace(p.Error) != "" {
+		if strings.EqualFold(p.Status, "error") || hasNonEmptyJSON(p.Error) {
 			ev.State = buddy.StateError
 		} else {
 			ev.State = buddy.StateIdle
@@ -381,12 +434,25 @@ func parseGemini(raw []byte, now time.Time) (Event, error) {
 	return ev, nil
 }
 
+// codexPayload supports both modern Codex CLI lifecycle hooks (~/.codex/hooks.json,
+// sending hook_event_name + thread_id) and legacy top-level `notify` payloads
+// (sending type + thread-id).
 type codexPayload struct {
-	Type     string `json:"type"`
-	ThreadID string `json:"thread-id"`
-	TurnID   string `json:"turn-id"`
-	Command  string `json:"command"`
-	Error    string `json:"error"`
+	// Modern hooks.json fields
+	HookEventName string `json:"hook_event_name"`
+	ThreadIDSnake string `json:"thread_id"`
+	ToolName      string `json:"tool_name"`
+	ToolInput     *struct {
+		Command json.RawMessage `json:"command"`
+	} `json:"tool_input"`
+	NotificationType string `json:"notification_type"`
+	Message          string `json:"message"`
+
+	// Legacy notify fields
+	Type     string          `json:"type"`
+	ThreadID string          `json:"thread-id"`
+	Command  json.RawMessage `json:"command"`
+	Error    json.RawMessage `json:"error"`
 }
 
 func parseCodex(raw []byte, now time.Time) (Event, error) {
@@ -394,13 +460,71 @@ func parseCodex(raw []byte, now time.Time) (Event, error) {
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return Event{}, fmt.Errorf("parse codex payload: %w", err)
 	}
+	sessionID := p.ThreadIDSnake
+	if sessionID == "" {
+		sessionID = p.ThreadID
+	}
 	ev := Event{
 		Version:   SchemaVersion,
 		Source:    SourceCodex,
-		SessionID: p.ThreadID,
-		RawEvent:  p.Type,
+		SessionID: sessionID,
 		UpdatedAt: now.UTC(),
 	}
+
+	// Modern hooks.json lifecycle events (Codex CLI stable `hooks` feature).
+	if strings.TrimSpace(p.HookEventName) != "" {
+		ev.RawEvent = p.HookEventName
+		switch strings.TrimSpace(p.HookEventName) {
+		case "PermissionRequest":
+			ev.State = buddy.StateWaitingApproval
+			ev.Label = shortToolLabel(p.ToolName)
+		case "Notification":
+			nt := strings.ToLower(strings.TrimSpace(p.NotificationType))
+			msg := strings.ToLower(p.Message)
+			if strings.Contains(nt, "permission") || strings.Contains(nt, "approval") ||
+				strings.Contains(msg, "permission") || strings.Contains(msg, "approval") {
+				ev.State = buddy.StateWaitingApproval
+				ev.Label = "approve?"
+			} else {
+				ev.State = buddy.StateWorking
+			}
+		case "PostToolUseFailure", "StopFailure":
+			ev.State = buddy.StateError
+			ev.Label = shortToolLabel(p.ToolName)
+			if ev.Label == "" {
+				ev.Label = "error"
+			}
+		case "PreToolUse", "PostToolUse":
+			if hasNonEmptyJSON(p.Error) {
+				ev.State = buddy.StateError
+			} else {
+				ev.State = buddy.StateWorking
+			}
+			lbl := p.ToolName
+			if lbl == "" && p.ToolInput != nil {
+				lbl = extractFlexibleField(p.ToolInput.Command, "command", "cmd")
+			}
+			ev.Label = shortToolLabel(lbl)
+		case "SubagentStart":
+			ev.State = buddy.StateSubagentsRunning
+			ev.SubagentCount = 1
+			ev.subagentDelta = 1
+		case "SubagentStop":
+			ev.State = buddy.StateWorking
+			ev.subagentDelta = -1
+		case "UserPromptSubmit":
+			ev.State = buddy.StateWorking
+			ev.Label = "thinking"
+		case "Stop", "SessionStart", "SessionEnd":
+			ev.State = buddy.StateIdle
+		default:
+			ev.State = buddy.StateIdle
+		}
+		return ev, nil
+	}
+
+	// Legacy top-level `notify` payload.
+	ev.RawEvent = p.Type
 	switch strings.ToLower(strings.TrimSpace(p.Type)) {
 	case "approval-requested", "exec-approval-request", "apply-patch-approval-request":
 		ev.State = buddy.StateWaitingApproval
@@ -409,18 +533,108 @@ func parseCodex(raw []byte, now time.Time) (Event, error) {
 		ev.State = buddy.StateError
 	case "agent-turn-start", "task_started", "exec_command_begin", "patch_apply_begin":
 		ev.State = buddy.StateWorking
-		ev.Label = shortToolLabel(p.Command)
+		ev.Label = shortToolLabel(extractFlexibleField(p.Command, "command", "cmd"))
 	case "subagent-start", "subagents_running":
 		ev.State = buddy.StateSubagentsRunning
 		ev.SubagentCount = 1
 	case "agent-turn-complete", "task_complete", "idle":
 		ev.State = buddy.StateIdle
 	default:
-		if strings.TrimSpace(p.Error) != "" {
+		if hasNonEmptyJSON(p.Error) {
 			ev.State = buddy.StateError
 		} else {
 			ev.State = buddy.StateIdle
 		}
+	}
+	return ev, nil
+}
+
+// openCodePayload supports OpenCode's `@opencode-ai/plugin` event bus objects
+// (`session.status`, `session.idle`, `session.error`, `permission.updated`,
+// `permission.asked`, `permission.replied`, `tool.execute.before/after`).
+type openCodePayload struct {
+	Type       string `json:"type"`
+	Properties *struct {
+		SessionID  string          `json:"sessionID"`
+		Status     json.RawMessage `json:"status"`
+		Tool       string          `json:"tool"`
+		Permission json.RawMessage `json:"permission"`
+		Title      string          `json:"title"`
+		Error      json.RawMessage `json:"error"`
+	} `json:"properties"`
+	SessionID string          `json:"session_id"`
+	Status    json.RawMessage `json:"status"`
+	Tool      string          `json:"tool"`
+}
+
+func parseOpenCode(raw []byte, now time.Time) (Event, error) {
+	var p openCodePayload
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return Event{}, fmt.Errorf("parse opencode payload: %w", err)
+	}
+	sid := p.SessionID
+	tool := p.Tool
+	statusRaw := p.Status
+	if p.Properties != nil {
+		if sid == "" {
+			sid = p.Properties.SessionID
+		}
+		if tool == "" {
+			tool = p.Properties.Tool
+		}
+		if len(statusRaw) == 0 {
+			statusRaw = p.Properties.Status
+		}
+	}
+	ev := Event{
+		Version:   SchemaVersion,
+		Source:    SourceOpenCode,
+		SessionID: sid,
+		RawEvent:  p.Type,
+		UpdatedAt: now.UTC(),
+	}
+
+	switch strings.ToLower(strings.TrimSpace(p.Type)) {
+	case "permission.asked", "permission.updated":
+		ev.State = buddy.StateWaitingApproval
+		permLabel := tool
+		if permLabel == "" && p.Properties != nil {
+			permLabel = extractFlexibleField(p.Properties.Permission, "type", "tool", "name")
+			if permLabel == "" {
+				permLabel = p.Properties.Title
+			}
+		}
+		ev.Label = shortToolLabel(permLabel)
+		if ev.Label == "" {
+			ev.Label = "approve?"
+		}
+	case "permission.replied":
+		ev.State = buddy.StateWorking
+	case "session.error":
+		ev.State = buddy.StateError
+		ev.Label = "error"
+	case "session.idle":
+		ev.State = buddy.StateIdle
+	case "session.status":
+		st := strings.ToLower(extractFlexibleField(statusRaw, "type", "status", "state"))
+		switch st {
+		case "busy", "running", "working", "retry":
+			ev.State = buddy.StateWorking
+			ev.Label = st
+		case "error", "failed":
+			ev.State = buddy.StateError
+		default:
+			ev.State = buddy.StateIdle
+		}
+	case "tool.execute.before", "tool.execute.after":
+		if p.Properties != nil && hasNonEmptyJSON(p.Properties.Error) {
+			ev.State = buddy.StateError
+		} else {
+			ev.State = buddy.StateWorking
+		}
+		ev.Label = shortToolLabel(tool)
+	default:
+		ev.State = buddy.StateIdle
 	}
 	return ev, nil
 }
@@ -467,6 +681,51 @@ func parseGeneric(raw []byte, now time.Time) (Event, error) {
 		SessionID:     p.SessionID,
 		UpdatedAt:     now.UTC(),
 	}, nil
+}
+
+// extractFlexibleField safely extracts a string from a json.RawMessage that may
+// be either a JSON string or a JSON object containing one of the preferred keys
+// (or a string slice where the first element is returned). Never errors on
+// unexpected shapes so upstream CLI schema evolution cannot break event parsing.
+func extractFlexibleField(raw json.RawMessage, keys ...string) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(trimmed, &s) == nil {
+		return strings.TrimSpace(s)
+	}
+	var arr []string
+	if json.Unmarshal(trimmed, &arr) == nil && len(arr) > 0 {
+		return strings.TrimSpace(arr[0])
+	}
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(trimmed, &obj) == nil {
+		for _, k := range keys {
+			if v, ok := obj[k]; ok {
+				var vs string
+				if json.Unmarshal(v, &vs) == nil && strings.TrimSpace(vs) != "" {
+					return strings.TrimSpace(vs)
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// hasNonEmptyJSON reports whether raw holds a non-null, non-empty, non-false JSON value.
+func hasNonEmptyJSON(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 ||
+		bytes.Equal(trimmed, []byte("null")) ||
+		bytes.Equal(trimmed, []byte("false")) ||
+		bytes.Equal(trimmed, []byte(`""`)) ||
+		bytes.Equal(trimmed, []byte("{}")) ||
+		bytes.Equal(trimmed, []byte("[]")) {
+		return false
+	}
+	return true
 }
 
 func shortToolLabel(tool string) string {
