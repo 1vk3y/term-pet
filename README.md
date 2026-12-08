@@ -193,15 +193,13 @@ Start from [`examples/buddies/mug.json`](./examples/buddies/mug.json). Invalid f
 
 ---
 
-## Roadmap & Community Theme Unlocks
+## Release History
 
-`v0.2.1` ships the full cross-CLI engine with **2 flagship pixel themes (`monster`, `fire`)** plus unlimited local custom JSON themes. Five additional handcrafted `22×16` Dark/Light adaptive themes (`arm`, `plant`, `mouse`, `crew`, `drive`) are already designed and scheduled to unlock incrementally in upcoming releases:
+`v0.2.1` ships the cross-CLI engine with **2 bundled pixel themes (`monster`, `fire`)** plus unlimited local custom JSON themes:
 
 - [x] **`v0.1.0`** — Core Go engine, TrueColor Half-Block compiler, Dark/Light adaptation, security sandbox, `monster` & `fire`
 - [x] **`v0.2.0`** — Cross-CLI adapters (`agy`, Claude Code, Gemini CLI, Codex CLI), `term-pet watch` / `emit` / `init` / `tmux`, staleness auto-idle, auto background detection, animated showcase GIF
 - [x] **`v0.2.1`** — Real-world schema fixes (nested `agy` objects, Claude `agent_type`/`StopFailure`, Gemini `--json-ok`, modern Codex `hooks.json` + legacy `notify`), OpenCode plugin adapter, defensive `json.RawMessage` decoding
-- [ ] **`v0.3.0`** — Community theme pack expansion (`arm` Robotic Arm, `plant` Zen Potted Plant, `mouse` Retro Bio-Mouse, `crew` 4-Person Dance Crew, `drive` Endless Road Cruiser)
-- [ ] **Future** — Optional single-pane PTY wrapper (`term-pet wrap -- <cli>`), Homebrew formula, and `/buddy create` sandboxed theme generator
 
 ---
 
